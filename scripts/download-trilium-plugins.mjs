@@ -3,6 +3,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as https from 'https';
 import * as crypto from 'crypto';
+import * as os from 'os';
+import { Transform } from 'stream';
+import { pipeline } from 'stream/promises';
 import * as tar from 'tar';
 import { applyVendorPatches } from './apply-vendor-patches.mjs';
 
@@ -118,10 +121,7 @@ async function downloadAllPlugins() {
   }
 
   const stream = await getWithRedirects(url);
-
-  return new Promise((resolve, reject) => {
-    extractPlugins(stream, resolve, reject);
-  });
+  await extractPlugins(stream);
 }
 
 // Packages vendored whole out of the Trilium monorepo tarball, mapped from
@@ -132,69 +132,65 @@ const VENDORED_PACKAGES = {
 };
 
 /**
- * Extract only the package directories we need from the tarball stream, while
- * verifying the whole tarball's SHA-256 against the locked hash so a
- * compromised/MITM'd download can't silently vendor unexpected code.
+ * Download the tarball to a temporary file while hashing it, verify the
+ * SHA-256 against the locked hash, and only then extract the package
+ * directories we need, so a compromised/MITM'd download can't silently
+ * vendor unexpected code. tar v8 reads its input as an async iterable and may
+ * stop at the archive's end marker, so the hash can't share that stream.
  */
-function extractPlugins(stream, resolve, reject) {
+async function extractPlugins(stream) {
   const repoPrefixes = Object.keys(VENDORED_PACKAGES).map(
     (pkg) => `Trilium-${TRILIUM_REF}/packages/${pkg}/`,
   );
-  const hash = crypto.createHash('sha256');
-  let hashDone = false;
-  let extractDone = false;
-  let settled = false;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trilium-plugins-'));
+  const tarballPath = path.join(tmpDir, 'trilium.tar.gz');
 
-  const finishIfReady = () => {
-    if (!hashDone || !extractDone || settled) {
-      return;
-    }
-    settled = true;
+  try {
+    const hash = crypto.createHash('sha256');
+    await pipeline(
+      stream,
+      new Transform({
+        transform(chunk, _encoding, done) {
+          hash.update(chunk);
+          done(null, chunk);
+        },
+      }),
+      fs.createWriteStream(tarballPath),
+    );
 
     const actualSha256 = hash.digest('hex');
     if (TRILIUM_SHA256 && actualSha256 !== TRILIUM_SHA256) {
-      const targetDir = path.join(VENDOR_DIR, 'ckeditor5');
-      fs.rmSync(targetDir, { recursive: true, force: true });
-      reject(new Error(
+      throw new Error(
         `Downloaded Trilium tarball SHA-256 mismatch: expected ${TRILIUM_SHA256}, got ${actualSha256}. ` +
         'Refusing to use unverified vendor content.',
-      ));
-      return;
+      );
     }
     if (!TRILIUM_SHA256) {
       console.warn('[download-plugins] No sha256 pinned in trilium-plugins.lock.json - skipping integrity check.');
     } else {
       console.log(`[download-plugins] ✓ Tarball SHA-256 verified (${actualSha256})`);
     }
+
+    await tar.extract({
+      file: tarballPath,
+      cwd: VENDOR_DIR,
+      filter: (filepath) => {
+        return repoPrefixes.some((prefix) => filepath.startsWith(prefix)) && !filepath.endsWith('/tsconfig.json');
+      },
+      // Don't strip - we'll handle the path transformation in onEntry
+      onEntry: (entry) => {
+        // Transform 'Trilium-<ref>/packages/<pkg>/...' to '<pkg>/...'.
+        const pathParts = entry.path.split('/');
+        const pkg = pathParts[2];
+        if (pathParts.length > 3 && pathParts[0].startsWith('Trilium-') && pathParts[1] === 'packages' && VENDORED_PACKAGES[pkg]) {
+          entry.path = [VENDORED_PACKAGES[pkg], ...pathParts.slice(3)].join('/');
+        }
+      },
+    });
     console.log('[download-plugins] ✓ All plugins extracted successfully');
-    resolve();
-  };
-
-  stream.pipe(hash).on('finish', () => {
-    hashDone = true;
-    finishIfReady();
-  }).on('error', reject);
-
-  stream.pipe(tar.extract({
-    cwd: VENDOR_DIR,
-    filter: (filepath) => {
-      return repoPrefixes.some((prefix) => filepath.startsWith(prefix)) && !filepath.endsWith('/tsconfig.json');
-    },
-    // Don't strip - we'll handle the path transformation in onentry
-    onentry: (entry) => {
-      // Transform 'Trilium-<ref>/packages/<pkg>/...' to '<pkg>/...'.
-      const pathParts = entry.path.split('/');
-      const pkg = pathParts[2];
-      if (pathParts.length > 3 && pathParts[0].startsWith('Trilium-') && pathParts[1] === 'packages' && VENDORED_PACKAGES[pkg]) {
-        entry.path = [VENDORED_PACKAGES[pkg], ...pathParts.slice(3)].join('/');
-      }
-    }
-  }))
-  .on('finish', () => {
-    extractDone = true;
-    finishIfReady();
-  })
-  .on('error', reject);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 /**
