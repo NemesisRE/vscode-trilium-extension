@@ -34,6 +34,7 @@ Never rely on recalled API shapes for a package you haven't verified at the reso
   - lowering `engines.vscode`, changing activation events to `*`, or other manifest changes with wide behavioral impact
   - anything destructive (deleting files/data, force-pushing, rewriting history)
   - a breaking change (`!` / `BREAKING CHANGE:`)
+- Renovate PRs follow their own tiers and checklist: see [docs/RENOVATE.md](../docs/RENOVATE.md).
 - If the user's intent is ambiguous, or two valid implementations have a real trade-off, ask a focused question rather than guessing — but don't block small, clearly-scoped work on approval that wasn't requested.
 - If a fact about an API, version, or behavior is uncertain, resolve it via documentation lookup (see above) before proceeding; only ask the user when the lookup itself is inconclusive.
 
