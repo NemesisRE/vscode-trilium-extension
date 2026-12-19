@@ -1,7 +1,7 @@
 {
   "repo": "TriliumNext/Trilium",
-  "ref": "d83d7151f1c6d4292be88d8d34008f409b252f7f",
-  "sha256": "5d590004096dfe77030e8fb00e55303584c1ac156ee1c564b7601831339365c1",
+  "ref": "5335b281087ee961708efe06882686796f3f8226",
+  "sha256": "f01f067803b67ae51deceefc7079ee49eb1538c708781c4c13183b886d99257d",
   "plugins": [
     "ckeditor5-admonition",
     "ckeditor5-collapsible",
